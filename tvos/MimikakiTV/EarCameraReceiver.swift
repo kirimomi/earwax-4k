@@ -13,8 +13,14 @@ public struct EarCameraFrame: @unchecked Sendable {
     public let droppedFrames: Int
 }
 
+private struct RawFramePacket {
+    let jpeg: Data
+    let accel: (x: Int, y: Int, z: Int)
+    let droppedFrames: Int
+}
+
 /// Pure Swift (Foundation + CoreGraphics + ImageIO + Darwin) UDP 8032 receiver.
-/// Works identically on tvOS, iOS, and macOS.
+/// Uses separate receive and decode queues + out-of-order chunk reassembly to minimize drops.
 public final class EarCameraReceiver: @unchecked Sendable {
     public static let defaultIP = "192.168.0.10"
     public static let defaultPort: UInt16 = 8032
@@ -29,8 +35,14 @@ public final class EarCameraReceiver: @unchecked Sendable {
     private let onFrame: @Sendable (EarCameraFrame) -> Void
     private let onConnectionChange: @Sendable (Bool) -> Void
 
-    private let lock = NSLock()
+    private let stateLock = NSLock()
     private var running = false
+
+    // Single-slot latest-frame handoff from UDP receive thread -> JPEG decode thread
+    private let handoffLock = NSLock()
+    private var pendingRaw: RawFramePacket?
+    private var decodeScheduled = false
+    private let decodeQueue = DispatchQueue(label: "com.kirimomi.mimikaki.decode", qos: .userInteractive)
 
     public init(
         cameraIP: String = EarCameraReceiver.defaultIP,
@@ -45,13 +57,13 @@ public final class EarCameraReceiver: @unchecked Sendable {
     }
 
     public func start() {
-        lock.lock()
+        stateLock.lock()
         if running {
-            lock.unlock()
+            stateLock.unlock()
             return
         }
         running = true
-        lock.unlock()
+        stateLock.unlock()
 
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             self?.receiveLoop()
@@ -59,15 +71,15 @@ public final class EarCameraReceiver: @unchecked Sendable {
     }
 
     public func stop() {
-        lock.lock()
+        stateLock.lock()
         running = false
-        lock.unlock()
+        stateLock.unlock()
     }
 
     private func isRunning() -> Bool {
-        lock.lock()
+        stateLock.lock()
         let v = running
-        lock.unlock()
+        stateLock.unlock()
         return v
     }
 
@@ -77,13 +89,85 @@ public final class EarCameraReceiver: @unchecked Sendable {
         return x >= 512 ? x - 1024 : x
     }
 
+    private func enqueueForDecode(_ raw: RawFramePacket) {
+        handoffLock.lock()
+        // Always overwrite with the newest complete JPEG frame so decode never builds latency
+        pendingRaw = raw
+        let shouldSchedule = !decodeScheduled
+        if shouldSchedule {
+            decodeScheduled = true
+        }
+        handoffLock.unlock()
+
+        if shouldSchedule {
+            decodeQueue.async { [weak self] in
+                self?.drainDecode()
+            }
+        }
+    }
+
+    private var fpsStart = CFAbsoluteTimeGetCurrent()
+    private var fpsCount = 0
+    private var currentFps = 0.0
+
+    private static let decodeOptions: CFDictionary = [
+        kCGImageSourceShouldCache: true,
+        kCGImageSourceShouldCacheImmediately: true,
+    ] as CFDictionary
+
+    private func drainDecode() {
+        while true {
+            handoffLock.lock()
+            guard let raw = pendingRaw else {
+                decodeScheduled = false
+                handoffLock.unlock()
+                return
+            }
+            pendingRaw = nil
+            handoffLock.unlock()
+
+            let t0 = CFAbsoluteTimeGetCurrent()
+            guard raw.jpeg.count >= 4,
+                  raw.jpeg[0] == 0xFF,
+                  raw.jpeg[1] == 0xD8,
+                  let src = CGImageSourceCreateWithData(raw.jpeg as CFData, nil),
+                  let cgImg = CGImageSourceCreateImageAtIndex(src, 0, Self.decodeOptions) else {
+                continue
+            }
+            let decodeMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+
+            let now = CFAbsoluteTimeGetCurrent()
+            fpsCount += 1
+            let elapsed = now - fpsStart
+            if elapsed >= 1.0 {
+                currentFps = Double(fpsCount) / elapsed
+                fpsCount = 0
+                fpsStart = now
+            }
+
+            let rollDeg = (raw.accel.x != 0 || raw.accel.y != 0)
+                ? atan2(Double(raw.accel.y), Double(raw.accel.x)) * 180.0 / .pi
+                : 0.0
+
+            let frame = EarCameraFrame(
+                image: cgImg,
+                rollDeg: rollDeg,
+                accel: raw.accel,
+                fps: currentFps,
+                decodeMs: decodeMs,
+                droppedFrames: raw.droppedFrames
+            )
+            onFrame(frame)
+        }
+    }
+
     private func receiveLoop() {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
         guard fd >= 0 else { return }
         defer { close(fd) }
 
-        // Keep UDP receive buffer compact (128KB) to avoid queueing stale frames
-        var rcvBuf: Int32 = 128 * 1024
+        // Generous 512KB UDP socket buffer so bursts never drop in the kernel
+        var rcvBuf: Int32 = 512 * 1024
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, socklen_t(MemoryLayout<Int32>.size))
 
         var tv = timeval(tv_sec: 0, tv_usec: 500_000)
@@ -97,22 +181,15 @@ public final class EarCameraReceiver: @unchecked Sendable {
 
         var recvBuf = [UInt8](repeating: 0, count: 4096)
         var currentFid: Int = -1
+        var expectedChunks: Int? = nil
         var chunks: [Int: Data] = [:]
+        chunks.reserveCapacity(32)
         var currentAccel = (x: 0, y: 0, z: 0)
 
         var lastKeepalive: Double = 0
         var lastFrameTime: Double = 0
         var isConnected = false
-
-        var fpsStart = CFAbsoluteTimeGetCurrent()
-        var fpsCount = 0
-        var currentFps = 0.0
         var droppedFrames = 0
-
-        let decodeOptions: CFDictionary = [
-            kCGImageSourceShouldCache: true,
-            kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary
 
         while isRunning() {
             let now = CFAbsoluteTimeGetCurrent()
@@ -162,6 +239,7 @@ public final class EarCameraReceiver: @unchecked Sendable {
                     droppedFrames += 1
                 }
                 currentFid = fid
+                expectedChunks = nil
                 chunks.removeAll(keepingCapacity: true)
                 currentAccel = (
                     x: Self.unpackSigned10(accelRaw),
@@ -173,52 +251,40 @@ public final class EarCameraReceiver: @unchecked Sendable {
             chunks[chunkIdx] = Data(recvBuf[24..<(24 + payloadLen)])
 
             if flags == 0x02 {
-                let expectedChunks = chunkIdx + 1
-                if chunks.count == expectedChunks {
-                    let t0 = CFAbsoluteTimeGetCurrent()
-                    var jpeg = Data()
-                    jpeg.reserveCapacity(expectedChunks * 1436)
-                    for i in 0..<expectedChunks {
-                        if let part = chunks[i] {
-                            jpeg.append(part)
-                        }
+                expectedChunks = chunkIdx + 1
+            }
+
+            // Complete the frame as soon as all chunks [0 ..< expected] have arrived (handles out-of-order UDP!)
+            if let expected = expectedChunks, chunks.count == expected {
+                var jpeg = Data()
+                jpeg.reserveCapacity(expected * 1436)
+                var complete = true
+                for i in 0..<expected {
+                    if let part = chunks[i] {
+                        jpeg.append(part)
+                    } else {
+                        complete = false
+                        break
                     }
-                    if jpeg.count >= 4 && jpeg[0] == 0xFF && jpeg[1] == 0xD8,
-                       let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
-                       let cgImg = CGImageSourceCreateImageAtIndex(src, 0, decodeOptions) {
-                        let decodeMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-                        lastFrameTime = now
-                        if !isConnected {
-                            isConnected = true
-                            onConnectionChange(true)
-                        }
-
-                        fpsCount += 1
-                        let elapsed = now - fpsStart
-                        if elapsed >= 1.0 {
-                            currentFps = Double(fpsCount) / elapsed
-                            fpsCount = 0
-                            fpsStart = now
-                        }
-
-                        let rollDeg = (currentAccel.x != 0 || currentAccel.y != 0)
-                            ? atan2(Double(currentAccel.y), Double(currentAccel.x)) * 180.0 / .pi
-                            : 0.0
-
-                        let frame = EarCameraFrame(
-                            image: cgImg,
-                            rollDeg: rollDeg,
+                }
+                if complete {
+                    lastFrameTime = now
+                    if !isConnected {
+                        isConnected = true
+                        onConnectionChange(true)
+                    }
+                    enqueueForDecode(
+                        RawFramePacket(
+                            jpeg: jpeg,
                             accel: currentAccel,
-                            fps: currentFps,
-                            decodeMs: decodeMs,
                             droppedFrames: droppedFrames
                         )
-                        onFrame(frame)
-                    }
+                    )
                 } else {
                     droppedFrames += 1
                 }
                 chunks.removeAll(keepingCapacity: true)
+                expectedChunks = nil
                 currentFid = -1
             }
         }
