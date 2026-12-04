@@ -128,6 +128,7 @@ struct InvisibleButtonStyle: ButtonStyle {
 }
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var vm = CameraViewModel()
 
     var body: some View {
@@ -250,6 +251,14 @@ struct ContentView: View {
         }
         .onDisappear {
             vm.stop()
+        }
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                // Recreate socket immediately when returning from tvOS Settings after Wi-Fi switch
+                vm.start()
+            } else if newPhase == .background {
+                vm.stop()
+            }
         }
         .onPlayPauseCommand {
             vm.showOverlay.toggle()

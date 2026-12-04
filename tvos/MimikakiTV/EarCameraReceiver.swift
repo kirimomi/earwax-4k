@@ -161,10 +161,9 @@ public final class EarCameraReceiver: @unchecked Sendable {
         }
     }
 
-    private func receiveLoop() {
+    private func openSocket() -> Int32 {
         let fd = socket(AF_INET, SOCK_DGRAM, 0)
-        guard fd >= 0 else { return }
-        defer { close(fd) }
+        guard fd >= 0 else { return -1 }
 
         // Generous 512KB UDP socket buffer so bursts never drop in the kernel
         var rcvBuf: Int32 = 512 * 1024
@@ -172,6 +171,14 @@ public final class EarCameraReceiver: @unchecked Sendable {
 
         var tv = timeval(tv_sec: 0, tv_usec: 500_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        return fd
+    }
+
+    private func receiveLoop() {
+        var fd = openSocket()
+        defer {
+            if fd >= 0 { close(fd) }
+        }
 
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -187,15 +194,30 @@ public final class EarCameraReceiver: @unchecked Sendable {
         var currentAccel = (x: 0, y: 0, z: 0)
 
         var lastKeepalive: Double = 0
+        var lastSocketReset: Double = CFAbsoluteTimeGetCurrent()
         var lastFrameTime: Double = 0
         var isConnected = false
         var droppedFrames = 0
 
         while isRunning() {
             let now = CFAbsoluteTimeGetCurrent()
+
+            // When disconnected, recreate the UDP socket periodically so Wi-Fi SSID switches
+            // or tvOS background socket reclamation never leave us stuck on a stale interface.
+            if !isConnected && (fd < 0 || now - lastSocketReset >= 2.0) {
+                if fd >= 0 { close(fd) }
+                fd = openSocket()
+                lastSocketReset = now
+                lastKeepalive = 0
+                if fd < 0 {
+                    usleep(200_000)
+                    continue
+                }
+            }
+
             let keepaliveInterval = isConnected ? 2.0 : 1.0
             if now - lastKeepalive >= keepaliveInterval {
-                _ = Self.startPacket.withUnsafeBytes { ptr in
+                let sent = Self.startPacket.withUnsafeBytes { ptr in
                     withUnsafePointer(to: &addr) { aPtr in
                         aPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                             sendto(
@@ -209,6 +231,13 @@ public final class EarCameraReceiver: @unchecked Sendable {
                         }
                     }
                 }
+                if sent < 0 {
+                    close(fd)
+                    fd = -1
+                    lastSocketReset = 0
+                    usleep(200_000)
+                    continue
+                }
                 lastKeepalive = now
             }
 
@@ -218,6 +247,15 @@ public final class EarCameraReceiver: @unchecked Sendable {
             }
 
             let n = recv(fd, &recvBuf, recvBuf.count, 0)
+            if n < 0 {
+                let err = errno
+                if err != EAGAIN && err != EWOULDBLOCK && err != EINTR {
+                    close(fd)
+                    fd = -1
+                    lastSocketReset = 0
+                }
+                continue
+            }
             if n <= 24 { continue }
 
             let magic = recvBuf[0]
