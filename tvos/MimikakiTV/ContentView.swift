@@ -10,10 +10,10 @@ final class CameraViewModel: ObservableObject {
     @Published var rollDeg: Double = 0
     @Published var accel: (x: Int, y: Int, z: Int) = (0, 0, 0)
 
-    @Published var autoRotate = false
+    @Published var autoRotate = true
     @Published var manualDeg: Double = 0
     @Published var mirror = false
-    @Published var zoom: CGFloat = 1.0
+    @Published var zoom: CGFloat = 1.5
     @Published var showOverlay = true
 
     @Published var cameraIP: String = EarCameraReceiver.defaultIP
@@ -21,7 +21,7 @@ final class CameraViewModel: ObservableObject {
     private var receiver: EarCameraReceiver?
 
     var effectiveDegrees: Double {
-        manualDeg + (autoRotate ? -rollDeg : 0)
+        manualDeg + (autoRotate ? rollDeg : 0)
     }
 
     func start() {
@@ -74,8 +74,14 @@ final class CameraViewModel: ObservableObject {
     }
 
     func resetView() {
-        zoom = 1.0
+        zoom = 1.5
         manualDeg = 0
+    }
+}
+
+struct InvisibleButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
     }
 }
 
@@ -173,6 +179,14 @@ struct ContentView: View {
                     .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 20))
                     .padding(.bottom, 36)
                 }
+            } else {
+                // Invisible focusable catcher so pressing Select (Enter) or Play/Pause (Space) always restores UI
+                Button(action: {
+                    vm.showOverlay = true
+                }) {
+                    Color.clear.frame(width: 1, height: 1)
+                }
+                .buttonStyle(InvisibleButtonStyle())
             }
         }
         .onAppear {
@@ -183,6 +197,11 @@ struct ContentView: View {
         }
         .onPlayPauseCommand {
             vm.showOverlay.toggle()
+        }
+        .onExitCommand {
+            if !vm.showOverlay {
+                vm.showOverlay = true
+            }
         }
     }
 }
