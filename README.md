@@ -56,6 +56,11 @@ swiftc -O native/macos/MimikakiNative.swift -o mimikaki-native -framework AppKit
 ./mimikaki-native
 ```
 
+### Apple TV (tvOS) ネイティブアプリ版
+
+PC を挟まず Apple TV 単体で直接受像したい場合は、`tvos/` フォルダに Xcode プロジェクト一式を用意しています。
+ビルド・Apple TV への転送手順や Siri Remote 操作方法は [tvos/README.md](tvos/README.md) を参照してください。
+
 ### コマンドラインオプション
 
 ```bash
