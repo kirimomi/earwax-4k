@@ -299,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = "Mimikaki Native (Ultra-Low-Latency)"
+        window.title = "Earwax 4K (Native macOS)"
         window.backgroundColor = .black
         window.collectionBehavior = [.fullScreenPrimary]
         window.center()

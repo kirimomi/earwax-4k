@@ -1,99 +1,90 @@
-# mimikaki
+# Earwax 4K
 
-Wi-Fi カメラ付き耳かき（iOS アプリ **AIR-Look** 対応・AIR-ES / Wifiview 系）の映像を、macOS / Windows / Linux のブラウザや VLC・OBS などで視聴・テレビ出力するためのビューアです。
+> [日本語版 README はこちら (README.ja.md)](README.ja.md)
 
-Python 3 の標準ライブラリのみで動作するため、追加パッケージのインストールなしですぐに使えます。
+Put your budget Wi-Fi ear camera (otoscope) on a giant 4K TV — natively on **Apple TV (tvOS)**, or via an ultra-low-latency **macOS / Windows / Linux** viewer.
 
----
-
-## 特徴
-
-- **外部依存ゼロ（Python 3 標準ライブラリのみ）**: macOS / Windows / Linux でそのまま動作します。
-- **超低遅延 WebSocket + Canvas 配信**: 従来の `<img>` MJPEG バッファ滞留を排し、クライアント描画完了 ACK ごとに常に最新フレーム 1 枚だけを送る方式で遅延蓄積をゼロに抑えます（映像と加速度センサーの傾きも同一パケットで同期）。
-- **macOS ネイティブ直接描画版も同梱** ([native/macos/MimikakiNative.swift](native/macos/MimikakiNative.swift)): HTTP / ブラウザを一切通さず、UDP 受信 → CoreGraphics デコード → `CALayer` 直接描画で理論上の最小遅延を実現します。
-- **テレビ出力向けの全画面 Web ビューア**: 黒背景・UI 自動非表示（3秒操作なしでフェードアウト）で、テレビ画面に大きく映して使えます。
-- **耳かき向け表示コントロール**:
-  - 加速度センサー値を使った **自動回転** ON/OFF
-  - **±90° 手動回転** / **鏡像（左右反転）** / **ズーム（0.5x〜4.0x）**
-  - **静止画（PNG）保存**
-- **家 LAN 公開（デフォルト `0.0.0.0:8080`）＆ 標準 MJPEG ストリーム出力**: `/stream.mjpg` をそのまま Apple TV の VLC や OBS などで開くこともできます。
-- **自動再接続 / キープアライブ**: カメラの電源入れ直しや接続断があっても自動で復帰します。
+Built for **AIR-Look / AIR-ES / Wifiview** family wireless ear cameras (`192.168.0.10`, UDP `8032`) with zero vendor bloatware, ads, or tracking.
 
 ---
 
-## 動作環境
+## What's Inside
 
-- **OS**: macOS / Windows / Linux
-- **Python**: Python 3.9 以上（標準ライブラリのみ）
-- **対象機材**: AIR-Look アプリ対応の Wi-Fi 耳かき（`192.168.0.10` / UDP `8032`）
+| Component | Path | Platform | Highlights |
+| --- | --- | --- | --- |
+| **Apple TV Native App** | [`tvos/`](tvos/) | tvOS 16+ (Apple TV 4K / HD) | Direct UDP 8032 reception, `CALayer` rendering, Siri Remote UI, auto-rotation, 4-level GPU brightness boost, screensaver prevention, auto-reconnect on Wi-Fi switch |
+| **Cross-Platform Web Viewer** | [`mimikaki_viewer.py`](mimikaki_viewer.py) | macOS / Windows / Linux | Zero external dependencies (Python 3 stdlib only), ACK-paced WebSocket + `<canvas>` for zero buffer buildup, LAN streaming & `/stream.mjpg` (VLC / OBS) |
+| **Native macOS Viewer** | [`native/macos/MimikakiNative.swift`](native/macos/MimikakiNative.swift) | macOS | Direct `UDP -> CoreGraphics -> CALayer` rendering with zero external dependencies |
 
 ---
 
-## 使い方
+## Quick Start
 
-1. PC の Wi-Fi を耳かき本体の SSID に接続します。
-2. ビューアを起動します。
+### 1. Apple TV (tvOS) — *Earwax 4K*
+
+See [`tvos/README.md`](tvos/README.md) for the full Xcode setup, wireless Apple TV pairing, and Siri Remote guide.
+
+```bash
+open tvos/MimikakiTV.xcodeproj
+```
+
+1. Select your **Team** under **Signing & Capabilities**.
+2. Pair your Apple TV wirelessly via **Xcode → Open Developer Tool → DeviceHub** (or **Devices and Simulators**).
+3. Choose your Apple TV as the run destination (Release configuration recommended) and press **Run (`⌘R`)**.
+4. On Apple TV, switch Wi-Fi to your ear camera's SSID under **Settings → Network → Wi-Fi** and return to **Earwax 4K**.
+
+> **Note on range:** Budget ear cameras use a tiny low-power 2.4 GHz antenna designed for holding a phone nearby. Placing the Apple TV in line of sight (rather than behind a metal TV backplate) significantly reduces packet drops.
+
+### 2. Cross-Platform Web Viewer (macOS / Windows / Linux)
+
+No `pip install` required — Python 3 standard library only:
+
+1. Connect your PC's Wi-Fi to the ear camera's SSID.
+2. Run:
 
 ```bash
 python3 mimikaki_viewer.py
 ```
 
-Windows の場合:
+On Windows:
 
 ```powershell
 python mimikaki_viewer.py
 ```
 
-3. ブラウザで http://127.0.0.1:8080/ を開きます。
-   - VLC や OBS で直接ストリームを開く場合は http://127.0.0.1:8080/stream.mjpg を指定します。
+3. Open http://127.0.0.1:8080/ in your browser (or http://`<your-lan-ip>`:8080/ from another device on a dual-NIC setup).
+   - Standard MJPEG stream for VLC / OBS: `http://127.0.0.1:8080/stream.mjpg`
 
-### macOS ネイティブ直接描画版（最小遅延）
+#### Keyboard Shortcuts (Web & macOS Native)
 
-ブラウザを経由せず直接ウィンドウ描画したい場合（macOS）：
+| Key | Action |
+| --- | --- |
+| `F` / Double-click | Toggle fullscreen |
+| `A` | Toggle accelerometer auto-rotation |
+| `Q` / `E` | Rotate −90° / +90° |
+| `M` | Toggle horizontal mirror |
+| `+` / `-` / `0` | Zoom in / out / reset |
+| `S` | Save PNG snapshot (Web viewer) |
+
+### 3. Native macOS Viewer
 
 ```bash
 swiftc -O native/macos/MimikakiNative.swift -o mimikaki-native -framework AppKit -framework QuartzCore -framework ImageIO
 ./mimikaki-native
 ```
 
-### Apple TV (tvOS) ネイティブアプリ版
-
-PC を挟まず Apple TV 単体で直接受像したい場合は、`tvos/` フォルダに Xcode プロジェクト一式を用意しています。
-ビルド・Apple TV への転送手順や Siri Remote 操作方法は [tvos/README.md](tvos/README.md) を参照してください。
-
-### コマンドラインオプション
-
-```bash
-python3 mimikaki_viewer.py \
-  --camera-ip 192.168.0.10 \
-  --camera-port 8032 \
-  --host 127.0.0.1 \
-  --http-port 8080
-```
-
-### キーボードショートカット
-
-| キー | 操作 |
-| --- | --- |
-| `F` / ダブルクリック | 全画面表示の切り替え |
-| `A` | 加速度センサーによる自動回転 ON / OFF |
-| `Q` / `E` | 左 / 右に 90° 回転 |
-| `M` | 鏡像（左右反転）ON / OFF |
-| `+` / `-` / `0` | ズーム拡大 / 縮小 / リセット |
-| `S` | 静止画（PNG）保存 |
-
 ---
 
-## プロトコルメモ（実機解析）
+## Protocol Notes (AIR-Look / AIR-ES Family)
 
-- **カメラ IP / ポート**: `192.168.0.10` / UDP `8032`（PC 側には DHCP で `192.168.0.100` 等が割り当てられる）
-- **開始 / キープアライブパケット**: `99 99 01 00` + `00` × 20 バイト（計 24 バイト）
-- **映像パケット構成**: 24 バイトヘッダ（リトルエンディアン `<BBBBIIHHII`）＋ JPEG チャンク
-  - `byte 0`: マジックバイト (`0x66`)
-  - `byte 1`: チャンク種別フラグ（`0x01`: 先頭, `0x03`: 中間, `0x02`: 最終）
-  - `byte 3`: フレーム ID (`uint8`)
-  - `byte 4..7`: フレーム全体長 (`uint32`)
-  - `byte 12..13`: チャンク番号 (`uint16`)
-  - `byte 14..15`: ペイロード長 (`uint16`, 通常最大 `1436`)
-  - `byte 16..19`: 3 軸加速度センサーデータ（符号付き 10-bit × 3 パック、1G ≈ 256）
-  - `byte 24..`: JPEG ペイロード（先頭 `FF D8` 〜 終端 `FF D9`）
+- **Camera AP / Port**: `192.168.0.10`, UDP `8032` (client typically gets `192.168.0.100` via DHCP)
+- **Start / Keepalive Packet** (24 bytes): `99 99 01 00` followed by 20 zero bytes
+- **Video Chunk Packet**: 24-byte little-endian header (`<BBBBIIHHII`) + JPEG payload
+  - `byte 0`: Magic (`0x66`)
+  - `byte 1`: Chunk flag (`0x01` = first, `0x03` = middle, `0x02` = last)
+  - `byte 3`: Frame ID (`uint8`)
+  - `byte 4..7`: Total JPEG frame length (`uint32`)
+  - `byte 12..13`: Chunk index (`uint16`)
+  - `byte 14..15`: Chunk payload length (`uint16`, typically up to `1436`)
+  - `byte 16..19`: Packed 3-axis 10-bit signed accelerometer (`x = bits[9:0]`, `y = bits[19:10]`, `z = bits[29:20]`, 1G ≈ 256)
+  - `byte 24..`: JPEG slice (`FF D8` ... `FF D9`)

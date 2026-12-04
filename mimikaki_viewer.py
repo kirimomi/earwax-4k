@@ -242,7 +242,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mimikaki Viewer (Low-Latency)</title>
+<title>Earwax 4K — Low-Latency Ear Camera Viewer</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {

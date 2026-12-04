@@ -1,47 +1,40 @@
-# MimikakiTV (Apple TV / tvOS ネイティブアプリ)
+# Earwax 4K (tvOS / Apple TV Native App)
 
-Apple TV 自身が耳かきの Wi-Fi に直接接続し、`UDP 8032`（AIR-Look / AIR-ES プロトコル）を超低遅延で直接受像・全画面表示する tvOS ネイティブアプリです。
+A native Apple TV app that receives the `UDP 8032` stream (AIR-Look / AIR-ES protocol) directly from your Wi-Fi ear camera and renders it full-screen in 4K with minimal latency.
 
-## 構成
+## Files
 
-- `MimikakiTV/MimikakiTVApp.swift` — SwiftUI エントリポイント
-- `MimikakiTV/ContentView.swift` — Siri Remote 対応の全画面 UI・ステータス表示
-- `MimikakiTV/CameraLayerView.swift` — `CALayer` へ `CGImage` を直接流し込む超低遅延レンダラー
-- `MimikakiTV/EarCameraReceiver.swift` — UDP 8032 受信・24 バイトヘッダ解析・加速度センサー＆JPEG デコード
-- `MimikakiTV/Info.plist` — `NSLocalNetworkUsageDescription`（ローカルネットワークアクセス許可）設定済み
-- `MimikakiTV.xcodeproj` — Xcode プロジェクト（開いてそのままビルド可能）
+- `MimikakiTV/MimikakiTVApp.swift` — SwiftUI app entry point
+- `MimikakiTV/ContentView.swift` — Siri Remote UI, brightness boost, screensaver lock, Wi-Fi switch reconnect
+- `MimikakiTV/CameraLayerView.swift` — Direct `CALayer` renderer bypassing SwiftUI view diffing
+- `MimikakiTV/EarCameraReceiver.swift` — Decoupled UDP 8032 receiver & eager JPEG decode queue with out-of-order chunk reassembly
+- `MimikakiTV/Info.plist` — Display name (`Earwax 4K`) and `NSLocalNetworkUsageDescription`
+- `MimikakiTV.xcodeproj` — Ready-to-open Xcode project
 
----
+## Deploying to Apple TV
 
-## Apple TV へのインストール手順（初回）
+1. Install **Xcode** (with the **tvOS** platform component).
+2. Connect your Mac and Apple TV to the same home network, then pair them wirelessly:
+   - On Apple TV: open **Settings → Remotes and Devices → Remote App and Devices** and leave it open.
+   - On Mac: open **Xcode → Open Developer Tool → DeviceHub** (or **Window → Devices and Simulators**), pair the Apple TV, and enter the 6-digit PIN shown on your TV.
+3. Open `tvos/MimikakiTV.xcodeproj` in Xcode.
+4. Under **TARGETS → MimikakiTV → Signing & Capabilities**, choose your **Team** (free Apple ID works for 7-day sideloading; paid Apple Developer Program gives 1-year / TestFlight signing).
+5. Select your Apple TV as the run destination (switch Run Build Configuration to **Release** for best performance) and press **Run (`⌘R`)**.
 
-1. Mac の App Store から **Xcode** をインストールします（初回起動時に **tvOS プラットフォーム** を追加インストール）。
-2. Apple TV と Mac を **同じ家の Wi-Fi / LAN** に繋ぎ、ワイヤレスペアリングします：
-   - Apple TV 側: **設定 → リモコンとデバイス → リモート App とデバイス** を開いたままにする
-   - Mac の Xcode 側: **Window → Devices and Simulators** を開き、表示された Apple TV の **Pair** をクリック → テレビに表示された 6 桁コードを入力
-3. `tvos/MimikakiTV.xcodeproj` を Xcode で開きます。
-4. ターゲット `MimikakiTV` → **Signing & Capabilities** で **Team** に自分の Apple ID（または Apple Developer アカウント）を選択します（Bundle Identifier が重複する場合は末尾を少し変えてください）。
-5. 上部の実行先デバイスにペアリングした **Apple TV** を選び、**▶ (Run)** で転送します。
+## Using Earwax 4K
 
-> **署名期限について**
-> - 無料 Apple ID: 7 日間有効（期限切れ時は Xcode から再転送）
-> - 有料 Apple Developer Program（年額 $99）: 1 年間有効（または TestFlight で 90 日間）
+1. Turn on your ear camera.
+2. On Apple TV, open **Settings → Network → Wi-Fi** (or click **"設定を開く"** inside the app) and connect to your ear camera's SSID.
+3. Return to **Earwax 4K** — the app automatically recreates its UDP socket and starts displaying the live feed.
+4. While video is active, the Apple TV screensaver is automatically disabled.
 
----
+### Siri Remote Controls
 
-## 使い方（実運用）
-
-1. 耳かきの電源を入れます。
-2. Apple TV の **設定 → ネットワーク → Wi-Fi** から、耳かきの SSID に接続します。
-3. ホーム画面から **Mimikaki TV** アプリを起動します（初回のみローカルネットワーク許可ダイアログが出るので「許可」を選択）。
-4. 映像が表示されます。
-
-### Siri Remote 操作
-
-- **再生 / 一時停止ボタン**: 画面上のコントロール UI の表示 / 非表示を切り替え
-- **下部コントロールバー**:
-  - `自動回転: ON/OFF` — 加速度センサーによる天地補正
-  - `↺ 90°` / `↻ 90°` — 手動 90° 回転
-  - `鏡像: ON/OFF` — 左右反転
-  - `−` / `1.0x` / `＋` — ズーム（0.5x〜4.0x、倍率ボタンでリセット）
-  - `UIを隠す` — 映像のみ全画面表示
+- **Play / Pause button**: Toggle the HUD overlay on / off (when hidden, pressing Select, Play/Pause, or Menu restores the HUD)
+- **Bottom control bar**:
+  - `自動回転: ON/OFF` — Accelerometer auto-leveling (ON by default)
+  - `↺ 90°` / `↻ 90°` — Manual 90° rotation
+  - `鏡像: ON/OFF` — Horizontal mirror
+  - `明るさ: 標準 / +1 / +2 / +3` — Zero-latency GPU brightness & contrast boost
+  - `−` / `1.0x` / `＋` — Zoom (click the zoom label to reset)
+  - `UIを隠す` — Hide all controls for full-screen viewing
