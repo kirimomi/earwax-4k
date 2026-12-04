@@ -10,6 +10,7 @@ public struct EarCameraFrame: @unchecked Sendable {
     public let accel: (x: Int, y: Int, z: Int)
     public let fps: Double
     public let decodeMs: Double
+    public let droppedFrames: Int
 }
 
 /// Pure Swift (Foundation + CoreGraphics + ImageIO + Darwin) UDP 8032 receiver.
@@ -106,6 +107,12 @@ public final class EarCameraReceiver: @unchecked Sendable {
         var fpsStart = CFAbsoluteTimeGetCurrent()
         var fpsCount = 0
         var currentFps = 0.0
+        var droppedFrames = 0
+
+        let decodeOptions: CFDictionary = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ] as CFDictionary
 
         while isRunning() {
             let now = CFAbsoluteTimeGetCurrent()
@@ -151,6 +158,9 @@ public final class EarCameraReceiver: @unchecked Sendable {
             guard 24 + payloadLen <= n else { continue }
 
             if fid != currentFid {
+                if currentFid != -1 && !chunks.isEmpty {
+                    droppedFrames += 1
+                }
                 currentFid = fid
                 chunks.removeAll(keepingCapacity: true)
                 currentAccel = (
@@ -175,7 +185,7 @@ public final class EarCameraReceiver: @unchecked Sendable {
                     }
                     if jpeg.count >= 4 && jpeg[0] == 0xFF && jpeg[1] == 0xD8,
                        let src = CGImageSourceCreateWithData(jpeg as CFData, nil),
-                       let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+                       let cgImg = CGImageSourceCreateImageAtIndex(src, 0, decodeOptions) {
                         let decodeMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
                         lastFrameTime = now
                         if !isConnected {
@@ -200,10 +210,13 @@ public final class EarCameraReceiver: @unchecked Sendable {
                             rollDeg: rollDeg,
                             accel: currentAccel,
                             fps: currentFps,
-                            decodeMs: decodeMs
+                            decodeMs: decodeMs,
+                            droppedFrames: droppedFrames
                         )
                         onFrame(frame)
                     }
+                } else {
+                    droppedFrames += 1
                 }
                 chunks.removeAll(keepingCapacity: true)
                 currentFid = -1

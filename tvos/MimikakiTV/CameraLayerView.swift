@@ -4,6 +4,7 @@ import SwiftUI
 import UIKit
 
 /// Direct CALayer renderer for ultra-low-latency CGImage display on tvOS.
+/// Bypasses SwiftUI view diffing so frames are pushed straight to CoreAnimation.
 final class CameraLayerUIView: UIView {
     private let imageLayer = CALayer()
 
@@ -36,6 +37,18 @@ final class CameraLayerUIView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.contents = image
+        applyTransform(degrees: degrees, mirror: mirror, zoom: zoom)
+        CATransaction.commit()
+    }
+
+    func updateTransform(degrees: Double, mirror: Bool, zoom: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        applyTransform(degrees: degrees, mirror: mirror, zoom: zoom)
+        CATransaction.commit()
+    }
+
+    private func applyTransform(degrees: Double, mirror: Bool, zoom: CGFloat) {
         // Base scale 1.5x is treated as 1.0x in the UI so the circular camera feed fills the TV nicely
         let effectiveZoom = zoom * 1.5
         let rad = CGFloat(degrees * .pi / 180.0)
@@ -43,21 +56,19 @@ final class CameraLayerUIView: UIView {
         t = CATransform3DScale(t, mirror ? -effectiveZoom : effectiveZoom, effectiveZoom, 1.0)
         t = CATransform3DRotate(t, rad, 0, 0, 1)
         imageLayer.transform = t
-        CATransaction.commit()
     }
 }
 
 struct CameraLayerView: UIViewRepresentable {
-    let image: CGImage?
-    let degrees: Double
-    let mirror: Bool
-    let zoom: CGFloat
+    let onReady: (CameraLayerUIView) -> Void
 
     func makeUIView(context: Context) -> CameraLayerUIView {
-        CameraLayerUIView(frame: .zero)
+        let view = CameraLayerUIView(frame: .zero)
+        onReady(view)
+        return view
     }
 
     func updateUIView(_ uiView: CameraLayerUIView, context: Context) {
-        uiView.render(image: image, degrees: degrees, mirror: mirror, zoom: zoom)
+        // Intentionally empty: frames are pushed directly to CameraLayerUIView to avoid SwiftUI re-renders
     }
 }

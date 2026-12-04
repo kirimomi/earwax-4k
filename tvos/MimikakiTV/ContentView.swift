@@ -3,25 +3,33 @@ import SwiftUI
 
 @MainActor
 final class CameraViewModel: ObservableObject {
-    @Published var currentImage: CGImage?
     @Published var isConnected = false
-    @Published var fps: Double = 0
-    @Published var decodeMs: Double = 0
-    @Published var rollDeg: Double = 0
-    @Published var accel: (x: Int, y: Int, z: Int) = (0, 0, 0)
+    @Published var statusText = "待機中"
 
-    @Published var autoRotate = true
-    @Published var manualDeg: Double = 0
-    @Published var mirror = false
-    @Published var zoom: CGFloat = 1.0
+    @Published var autoRotate = true { didSet { refreshTransform() } }
+    @Published var manualDeg: Double = 0 { didSet { refreshTransform() } }
+    @Published var mirror = false { didSet { refreshTransform() } }
+    @Published var zoom: CGFloat = 1.0 { didSet { refreshTransform() } }
     @Published var showOverlay = true
 
     @Published var cameraIP: String = EarCameraReceiver.defaultIP
 
+    private weak var layerView: CameraLayerUIView?
     private var receiver: EarCameraReceiver?
+    private var latestRollDeg: Double = 0
+    private var lastStatusUpdate: Double = 0
 
-    var effectiveDegrees: Double {
-        manualDeg + (autoRotate ? rollDeg : 0)
+    func attach(layerView: CameraLayerUIView) {
+        self.layerView = layerView
+        refreshTransform()
+    }
+
+    private func currentDegrees() -> Double {
+        manualDeg + (autoRotate ? latestRollDeg : 0)
+    }
+
+    private func refreshTransform() {
+        layerView?.updateTransform(degrees: currentDegrees(), mirror: mirror, zoom: zoom)
     }
 
     func start() {
@@ -30,21 +38,35 @@ final class CameraViewModel: ObservableObject {
             cameraIP: cameraIP,
             cameraPort: EarCameraReceiver.defaultPort,
             onFrame: { [weak self] frame in
-                Task { @MainActor [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
-                    self.currentImage = frame.image
-                    self.rollDeg = frame.rollDeg
-                    self.accel = frame.accel
-                    self.fps = frame.fps
-                    self.decodeMs = frame.decodeMs
+                    self.latestRollDeg = frame.rollDeg
+                    // Push CGImage + transform directly to CALayer without triggering SwiftUI body recomputation
+                    self.layerView?.render(
+                        image: frame.image,
+                        degrees: self.currentDegrees(),
+                        mirror: self.mirror,
+                        zoom: self.zoom
+                    )
+
+                    // Throttle SwiftUI status HUD text updates to 4 Hz (every 250ms)
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if now - self.lastStatusUpdate >= 0.25 {
+                        self.lastStatusUpdate = now
+                        self.statusText = String(
+                            format: "%.1f fps | %.1fms | %.0f° | drop:%d",
+                            frame.fps, frame.decodeMs, frame.rollDeg, frame.droppedFrames
+                        )
+                    }
                 }
             },
             onConnectionChange: { [weak self] connected in
-                Task { @MainActor [weak self] in
-                    self?.isConnected = connected
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isConnected = connected
                     if !connected {
-                        self?.fps = 0
-                        self?.currentImage = nil
+                        self.layerView?.render(image: nil, degrees: self.manualDeg, mirror: self.mirror, zoom: self.zoom)
+                        self.statusText = "待機中 (\(self.cameraIP):8032)"
                     }
                 }
             }
@@ -93,12 +115,9 @@ struct ContentView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            CameraLayerView(
-                image: vm.currentImage,
-                degrees: vm.effectiveDegrees,
-                mirror: vm.mirror,
-                zoom: vm.zoom
-            )
+            CameraLayerView { view in
+                vm.attach(layerView: view)
+            }
             .ignoresSafeArea()
 
             if !vm.isConnected {
@@ -142,19 +161,9 @@ struct ContentView: View {
                         Circle()
                             .fill(vm.isConnected ? Color.green : Color.red)
                             .frame(width: 12, height: 12)
-                        if vm.isConnected {
-                            Text(String(
-                                format: "%.1f fps | %.1fms | %.0f° (%d,%d,%d)",
-                                vm.fps, vm.decodeMs, vm.rollDeg,
-                                vm.accel.x, vm.accel.y, vm.accel.z
-                            ))
+                        Text(vm.statusText)
                             .font(.system(size: 24, design: .monospaced))
                             .lineLimit(1)
-                        } else {
-                            Text("待機中 (\(vm.cameraIP):8032)")
-                                .font(.system(size: 24))
-                                .lineLimit(1)
-                        }
                         Text("・再生/一時停止でUI切替")
                             .font(.system(size: 20))
                             .foregroundStyle(.secondary)
