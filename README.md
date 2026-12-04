@@ -15,7 +15,7 @@ Built for **AIR-Look / AIR-ES / Wifiview** family wireless ear cameras (`192.168
 | Component | Path | Platform | Highlights |
 | --- | --- | --- | --- |
 | **Apple TV Native App** | [`tvos/`](tvos/) | tvOS 16+ (Apple TV 4K / HD) | Direct UDP 8032 reception, `CALayer` rendering, Siri Remote UI, auto-rotation, 4-level GPU brightness boost, screensaver prevention, auto-reconnect on Wi-Fi switch |
-| **Cross-Platform Web Viewer** | [`mimikaki_viewer.py`](mimikaki_viewer.py) | macOS / Windows / Linux | Zero external dependencies (Python 3 stdlib only), ACK-paced WebSocket + `<canvas>` for zero buffer buildup, LAN streaming & `/stream.mjpg` (VLC / OBS) |
+| **Cross-Platform Web Viewer (Experimental)** | [`experiments/mimikaki_viewer.py`](experiments/mimikaki_viewer.py) | macOS / Windows / Linux | Experimental prototype — zero external dependencies (Python 3 stdlib only), ACK-paced WebSocket + `<canvas>`, LAN streaming & `/stream.mjpg` (VLC / OBS) |
 | **Native macOS Viewer** | [`native/macos/MimikakiNative.swift`](native/macos/MimikakiNative.swift) | macOS | Direct `UDP -> CoreGraphics -> CALayer` rendering with zero external dependencies |
 
 ---
@@ -37,7 +37,7 @@ open tvos/MimikakiTV.xcodeproj
 
 > **Note on range:** Budget ear cameras use a tiny low-power 2.4 GHz antenna designed for holding a phone nearby. Placing the Apple TV in line of sight (rather than behind a metal TV backplate) significantly reduces packet drops.
 
-### 2. Cross-Platform Web Viewer (macOS / Windows / Linux)
+### 2. Experimental Web Viewer (macOS / Windows / Linux)
 
 No `pip install` required — Python 3 standard library only:
 
@@ -45,13 +45,13 @@ No `pip install` required — Python 3 standard library only:
 2. Run:
 
 ```bash
-python3 mimikaki_viewer.py
+python3 experiments/mimikaki_viewer.py
 ```
 
 On Windows:
 
 ```powershell
-python mimikaki_viewer.py
+python experiments/mimikaki_viewer.py
 ```
 
 3. Open http://127.0.0.1:8080/ in your browser (or http://`<your-lan-ip>`:8080/ from another device on a dual-NIC setup).

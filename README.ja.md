@@ -13,7 +13,7 @@ Wi-Fi カメラ付き耳かき（iOS アプリ **AIR-Look** 対応・AIR-ES / Wi
 | コンポーネント | パス | 対応環境 | 特徴 |
 | --- | --- | --- | --- |
 | **Apple TV ネイティブアプリ** | [`tvos/`](tvos/) | tvOS 16+ (Apple TV 4K / HD) | PC 不要で UDP 8032 を直接受像、`CALayer` 直接描画、Siri Remote 操作、自動回転、GPU 明るさ補正（4 段階）、スクリーンセーバー防止、Wi-Fi 切替後の自動再接続 |
-| **クロスプラットフォーム Web ビューア** | [`mimikaki_viewer.py`](mimikaki_viewer.py) | macOS / Windows / Linux | 外部ライブラリ不要（Python 3 標準ライブラリのみ）、ACK 制御 WebSocket + Canvas による超低遅延表示、家 LAN 配信＆VLC/OBS 向け `/stream.mjpg` |
+| **クロスプラットフォーム Web ビューア（実験用）** | [`experiments/mimikaki_viewer.py`](experiments/mimikaki_viewer.py) | macOS / Windows / Linux | 実験・プロトタイプ用。外部ライブラリ不要（Python 3 標準ライブラリのみ）、ACK 制御 WebSocket + Canvas による超低遅延表示、家 LAN 配信＆VLC/OBS 向け `/stream.mjpg` |
 | **macOS ネイティブ版** | [`native/macos/MimikakiNative.swift`](native/macos/MimikakiNative.swift) | macOS | HTTP / ブラウザを通さない `UDP → CoreGraphics → CALayer` 直接描画 |
 
 ---
@@ -32,18 +32,18 @@ open tvos/MimikakiTV.xcodeproj
 2. Apple TV をワイヤレスペアリングし、実行先に実機 Apple TV を選択（Release ビルド推奨）して **▶ (Run)**
 3. Apple TV の **設定 → ネットワーク → Wi-Fi** で耳かきの SSID に繋いで **Earwax 4K** に戻ると自動で映像が表示されます
 
-### 2. Web ビューア（macOS / Windows / Linux）
+### 2. Web ビューア（実験用 / macOS・Windows・Linux）
 
 Python 3 標準ライブラリのみでそのまま動作します：
 
 ```bash
-python3 mimikaki_viewer.py
+python3 experiments/mimikaki_viewer.py
 ```
 
 Windows の場合:
 
 ```powershell
-python mimikaki_viewer.py
+python experiments/mimikaki_viewer.py
 ```
 
 起動後、ブラウザで http://127.0.0.1:8080/ を開きます（VLC / OBS からは `/stream.mjpg`）。
