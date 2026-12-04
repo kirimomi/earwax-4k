@@ -10,7 +10,24 @@ final class CameraViewModel: ObservableObject {
     @Published var manualDeg: Double = 0 { didSet { refreshTransform() } }
     @Published var mirror = false { didSet { refreshTransform() } }
     @Published var zoom: CGFloat = 1.0 { didSet { refreshTransform() } }
+    @Published var brightnessLevel: Int = 0
     @Published var showOverlay = true
+
+    var brightnessAmount: Double {
+        Double(brightnessLevel) * 0.12
+    }
+
+    var contrastAmount: Double {
+        1.0 + Double(brightnessLevel) * 0.07
+    }
+
+    var brightnessLabel: String {
+        brightnessLevel == 0 ? "明るさ: 標準" : "明るさ: +\(brightnessLevel)"
+    }
+
+    func cycleBrightness() {
+        brightnessLevel = (brightnessLevel + 1) % 4
+    }
 
     @Published var cameraIP: String = EarCameraReceiver.defaultIP
 
@@ -120,6 +137,8 @@ struct ContentView: View {
             CameraLayerView { view in
                 vm.attach(layerView: view)
             }
+            .brightness(vm.brightnessAmount)
+            .contrast(vm.contrastAmount)
             .ignoresSafeArea()
 
             if !vm.isConnected {
@@ -193,6 +212,9 @@ struct ContentView: View {
                         }
                         Button(vm.mirror ? "鏡像: ON" : "鏡像: OFF") {
                             vm.mirror.toggle()
+                        }
+                        Button(vm.brightnessLabel) {
+                            vm.cycleBrightness()
                         }
                         Button("−") {
                             vm.zoomOut()
