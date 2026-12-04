@@ -35,12 +35,12 @@ final class CameraLayerUIView: UIView {
     func render(image: CGImage?, degrees: Double, mirror: Bool, zoom: CGFloat) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let image {
-            imageLayer.contents = image
-        }
+        imageLayer.contents = image
+        // Base scale 1.5x is treated as 1.0x in the UI so the circular camera feed fills the TV nicely
+        let effectiveZoom = zoom * 1.5
         let rad = CGFloat(degrees * .pi / 180.0)
         var t = CATransform3DIdentity
-        t = CATransform3DScale(t, mirror ? -zoom : zoom, zoom, 1.0)
+        t = CATransform3DScale(t, mirror ? -effectiveZoom : effectiveZoom, effectiveZoom, 1.0)
         t = CATransform3DRotate(t, rad, 0, 0, 1)
         imageLayer.transform = t
         CATransaction.commit()

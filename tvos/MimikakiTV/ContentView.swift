@@ -13,7 +13,7 @@ final class CameraViewModel: ObservableObject {
     @Published var autoRotate = true
     @Published var manualDeg: Double = 0
     @Published var mirror = false
-    @Published var zoom: CGFloat = 1.5
+    @Published var zoom: CGFloat = 1.0
     @Published var showOverlay = true
 
     @Published var cameraIP: String = EarCameraReceiver.defaultIP
@@ -44,6 +44,7 @@ final class CameraViewModel: ObservableObject {
                     self?.isConnected = connected
                     if !connected {
                         self?.fps = 0
+                        self?.currentImage = nil
                     }
                 }
             }
@@ -74,7 +75,7 @@ final class CameraViewModel: ObservableObject {
     }
 
     func resetView() {
-        zoom = 1.5
+        zoom = 1.0
         manualDeg = 0
     }
 }
@@ -101,54 +102,75 @@ struct ContentView: View {
             .ignoresSafeArea()
 
             if !vm.isConnected {
-                VStack(spacing: 20) {
-                    ProgressView()
-                        .scaleEffect(1.6)
-                    Text("耳かきカメラ待機中...")
-                        .font(.title2.bold())
-                        .foregroundStyle(.white)
-                    Text("Apple TV の「設定 → ネットワーク → Wi-Fi」で\n耳かきの SSID に接続してください (\(vm.cameraIP):8032)")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                VStack(spacing: 24) {
+                    HStack(spacing: 16) {
+                        ProgressView()
+                            .scaleEffect(1.3)
+                        Text("耳かきカメラを探しています...")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                    }
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("1. 耳かきの電源を ON にしてください")
+                        Text("2. Apple TV の「設定 → ネットワーク → Wi-Fi」で耳かきの SSID に接続してください")
+                        Text("3. 接続されると自動で映像が表示されます（送信先: \(vm.cameraIP):8032）")
+                    }
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+
+                    HStack(spacing: 20) {
+                        Button("設定を開く") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        Button("今すぐ再接続") {
+                            vm.start()
+                        }
+                    }
+                    .padding(.top, 8)
                 }
-                .padding(36)
+                .padding(40)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
             }
 
             if vm.showOverlay {
                 VStack {
-                    // Top status bar
+                    // Top-left compact badge
                     HStack(spacing: 12) {
                         Circle()
                             .fill(vm.isConnected ? Color.green : Color.red)
-                            .frame(width: 14, height: 14)
+                            .frame(width: 12, height: 12)
                         if vm.isConnected {
                             Text(String(
-                                format: "接続中 | %.1f fps | decode %.1fms | 傾き %.0f° (%d, %d, %d)",
+                                format: "%.1f fps | %.1fms | %.0f° (%d,%d,%d)",
                                 vm.fps, vm.decodeMs, vm.rollDeg,
                                 vm.accel.x, vm.accel.y, vm.accel.z
                             ))
-                            .font(.system(.callout, design: .monospaced))
+                            .font(.system(size: 24, design: .monospaced))
+                            .lineLimit(1)
                         } else {
                             Text("待機中 (\(vm.cameraIP):8032)")
-                                .font(.callout)
+                                .font(.system(size: 24))
+                                .lineLimit(1)
                         }
-                        Spacer()
-                        Text("再生/一時停止ボタンでUI表示切替")
-                            .font(.caption)
+                        Text("・再生/一時停止でUI切替")
+                            .font(.system(size: 20))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .padding(.horizontal, 24)
-                    .padding(.vertical, 14)
-                    .background(.black.opacity(0.65), in: Capsule())
-                    .padding(.top, 28)
-                    .padding(.horizontal, 48)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 12)
+                    .padding(.leading, 20)
 
                     Spacer()
 
                     // Bottom Siri Remote control bar
-                    HStack(spacing: 18) {
+                    HStack(spacing: 14) {
                         Button(vm.autoRotate ? "自動回転: ON" : "自動回転: OFF") {
                             vm.autoRotate.toggle()
                         }
@@ -174,11 +196,12 @@ struct ContentView: View {
                             vm.showOverlay = false
                         }
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 18)
-                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 20))
-                    .padding(.bottom, 36)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 18))
+                    .padding(.bottom, 18)
                 }
+                .ignoresSafeArea()
             } else {
                 // Invisible focusable catcher so pressing Select (Enter) or Play/Pause (Space) always restores UI
                 Button(action: {
