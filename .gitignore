@@ -9,3 +9,7 @@ venv/
 # macOS / OS
 .DS_Store
 Thumbs.db
+
+# Built native binaries
+mimikaki-native
+

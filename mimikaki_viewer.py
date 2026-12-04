@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
-AIR-Look / AIR-ES (UDP 8032) Wi-Fi Ear Camera Viewer
+AIR-Look / AIR-ES (UDP 8032) Wi-Fi Ear Camera Viewer (Ultra-Low-Latency WebSocket + Canvas)
 Zero external dependencies (Python 3 standard library only).
 Works on macOS, Windows, and Linux.
 
 Usage:
-    python3 mimikaki_viewer.py [--camera-ip 192.168.0.10] [--camera-port 8032] [--http-port 8080]
+    python3 mimikaki_viewer.py [--camera-ip 192.168.0.10] [--camera-port 8032] [--host 0.0.0.0] [--http-port 8080]
 """
 
+from __future__ import annotations
+
 import argparse
+import base64
+import hashlib
 import json
 import math
 import socket
@@ -21,6 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 START_PACKET = bytes.fromhex("99990100" + "00" * 20)
 HEADER_FMT = "<BBBBIIHHII"
 HEADER_SIZE = struct.calcsize(HEADER_FMT)  # 24 bytes
+WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_FRAME_HDR_FMT = "<ffhhhH"  # roll_deg, fps, ax, ay, az, flags (16 bytes)
 
 
 def unpack_signed_10bit(val: int) -> int:
@@ -33,6 +39,71 @@ def decode_accel(raw: int) -> tuple[int, int, int]:
     y = unpack_signed_10bit(raw >> 10)
     z = unpack_signed_10bit(raw >> 20)
     return x, y, z
+
+
+def detect_lan_ip() -> str | None:
+    """Best-effort detection of the primary LAN IPv4 address."""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.1)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return None
+
+
+def ws_send_binary(sock: socket.socket, payload: bytes) -> None:
+    length = len(payload)
+    if length < 126:
+        header = struct.pack("!BB", 0x82, length)
+    elif length < 65536:
+        header = struct.pack("!BBH", 0x82, 126, length)
+    else:
+        header = struct.pack("!BBQ", 0x82, 127, length)
+    sock.sendall(header + payload)
+
+
+def ws_recv_frame(sock: socket.socket) -> tuple[int, bytes] | None:
+    """Read a single WebSocket frame (client->server masked). Returns (opcode, payload) or None on EOF."""
+    def recv_exact(n: int) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    hdr = recv_exact(2)
+    if hdr is None:
+        return None
+    b0, b1 = hdr[0], hdr[1]
+    opcode = b0 & 0x0F
+    masked = (b1 & 0x80) != 0
+    length = b1 & 0x7F
+    if length == 126:
+        ext = recv_exact(2)
+        if ext is None:
+            return None
+        length = struct.unpack("!H", ext)[0]
+    elif length == 127:
+        ext = recv_exact(8)
+        if ext is None:
+            return None
+        length = struct.unpack("!Q", ext)[0]
+
+    mask_key = recv_exact(4) if masked else None
+    if masked and mask_key is None:
+        return None
+
+    payload = recv_exact(length) if length > 0 else b""
+    if payload is None:
+        return None
+    if masked and mask_key is not None:
+        payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+    return opcode, payload
 
 
 class CameraState:
@@ -50,8 +121,6 @@ class CameraState:
 
     def update_frame(self, jpeg: bytes, accel: tuple[int, int, int], fps: float) -> None:
         ax, ay, az = accel
-        # Compute roll angle in degrees from the two axes perpendicular to camera barrel
-        # Default atan2(ay, ax); user can offset/invert in UI if needed
         roll_deg = math.degrees(math.atan2(ay, ax)) if (ax != 0 or ay != 0) else 0.0
         with self.cond:
             self.latest_jpeg = jpeg
@@ -66,8 +135,10 @@ class CameraState:
 
     def mark_disconnected(self) -> None:
         with self.cond:
-            self.connected = False
-            self.fps = 0.0
+            if self.connected:
+                self.connected = False
+                self.fps = 0.0
+                self.cond.notify_all()
 
 
 class EarCameraReceiver(threading.Thread):
@@ -79,11 +150,11 @@ class EarCameraReceiver(threading.Thread):
 
     def run(self) -> None:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024 * 1024)
+        # Keep UDP receive buffer compact (128KB) to avoid queueing stale frames
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 128 * 1024)
         sock.settimeout(0.5)
 
         current_fid = -1
-        expected_len = 0
         chunks: dict[int, bytes] = {}
         current_accel = (0, 0, 0)
 
@@ -94,7 +165,6 @@ class EarCameraReceiver(threading.Thread):
 
         while not self.stop_event.is_set():
             now = time.monotonic()
-            # Send start/keepalive packet every 1.0s when disconnected, or every 2.0s while streaming
             interval = 2.0 if self.state.connected else 1.0
             if now - last_keepalive >= interval:
                 try:
@@ -122,7 +192,7 @@ class EarCameraReceiver(threading.Thread):
                 flags,
                 _b2,
                 fid,
-                frame_len,
+                _frame_len,
                 _u8,
                 chunk_idx,
                 payload_len,
@@ -139,19 +209,16 @@ class EarCameraReceiver(threading.Thread):
                 if current_fid != -1 and chunks:
                     self.state.frames_dropped += 1
                 current_fid = fid
-                expected_len = frame_len
                 chunks = {}
                 current_accel = decode_accel(accel_raw)
 
             chunks[chunk_idx] = payload
 
-            # flags == 0x02 indicates the final chunk of a frame
             if flags == 0x02:
                 max_idx = chunk_idx
                 if len(chunks) == max_idx + 1:
                     frame = b"".join(chunks[i] for i in range(max_idx + 1))
                     if len(frame) >= 4 and frame[:2] == b"\xff\xd8":
-                        # Trim trailing padding after EOI if present
                         eoi = frame.rfind(b"\xff\xd9")
                         if eoi != -1:
                             frame = frame[: eoi + 2]
@@ -175,7 +242,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mimikaki Viewer</title>
+<title>Mimikaki Viewer (Low-Latency)</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -187,23 +254,13 @@ HTML_PAGE = """<!DOCTYPE html>
     overflow: hidden;
     user-select: none;
   }
-  #stage {
+  #canvas {
     position: fixed;
     inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-  }
-  #video {
-    max-width: 100vw;
-    max-height: 100vh;
-    width: auto;
-    height: auto;
-    object-fit: contain;
-    transform-origin: center center;
-    transition: transform 0.06s linear;
-    background: #111;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    background: #000;
   }
   #status-badge {
     position: fixed;
@@ -272,9 +329,7 @@ HTML_PAGE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-  <div id="stage">
-    <img id="video" src="/stream.mjpg" alt="Camera Stream">
-  </div>
+  <canvas id="canvas"></canvas>
 
   <div id="status-badge">
     <span class="dot" id="dot"></span>
@@ -297,7 +352,8 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 
 <script>
-  const video = document.getElementById("video");
+  const canvas = document.getElementById("canvas");
+  const ctx = canvas.getContext("2d", { alpha: false, desynchronized: true });
   const dot = document.getElementById("dot");
   const statusText = document.getElementById("status-text");
   const btnAuto = document.getElementById("btn-auto");
@@ -309,13 +365,38 @@ HTML_PAGE = """<!DOCTYPE html>
   let sensorDeg = 0;
   let mirror = false;
   let zoom = 1.0;
+  let lastBitmap = null;
 
-  function applyTransform() {
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.floor(window.innerWidth * dpr);
+    canvas.height = Math.floor(window.innerHeight * dpr);
+    if (lastBitmap) renderBitmap(lastBitmap);
+  }
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+
+  function renderBitmap(bmp) {
+    const cw = canvas.width;
+    const ch = canvas.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, cw, ch);
+
     const deg = manualDeg + (autoRotate ? sensorDeg : 0);
-    const sx = mirror ? -zoom : zoom;
-    const sy = zoom;
-    video.style.transform = `scale(${sx}, ${sy}) rotate(${deg.toFixed(1)}deg)`;
+    const rad = deg * Math.PI / 180;
+
+    // Fit image inside viewport (contain)
+    const scaleFit = Math.min(cw / bmp.width, ch / bmp.height) * zoom;
+    ctx.translate(cw / 2, ch / 2);
+    ctx.rotate(rad);
+    ctx.scale(mirror ? -scaleFit : scaleFit, scaleFit);
+    ctx.drawImage(bmp, -bmp.width / 2, -bmp.height / 2);
+  }
+
+  function updateUI() {
     btnZoomReset.textContent = `${zoom.toFixed(1)}x`;
+    if (lastBitmap) renderBitmap(lastBitmap);
   }
 
   function toggleFullscreen() {
@@ -330,53 +411,43 @@ HTML_PAGE = """<!DOCTYPE html>
     autoRotate = !autoRotate;
     btnAuto.classList.toggle("active", autoRotate);
     btnAuto.textContent = `自動回転: ${autoRotate ? "ON" : "OFF"} [A]`;
-    applyTransform();
+    updateUI();
   }
 
   function toggleMirror() {
     mirror = !mirror;
     btnMirror.classList.toggle("active", mirror);
     btnMirror.textContent = `鏡像: ${mirror ? "ON" : "OFF"} [M]`;
-    applyTransform();
+    updateUI();
   }
 
   function takeSnapshot() {
-    if (!video.naturalWidth) return;
-    const c = document.createElement("canvas");
-    c.width = video.naturalWidth;
-    c.height = video.naturalHeight;
-    const ctx = c.getContext("2d");
-    ctx.translate(c.width / 2, c.height / 2);
-    const deg = manualDeg + (autoRotate ? sensorDeg : 0);
-    ctx.rotate(deg * Math.PI / 180);
-    if (mirror) ctx.scale(-1, 1);
-    ctx.drawImage(video, -c.width / 2, -c.height / 2);
     const a = document.createElement("a");
-    a.href = c.toDataURL("image/png");
+    a.href = canvas.toDataURL("image/png");
     a.download = `mimikaki_${new Date().toISOString().replace(/[:.]/g, "-")}.png`;
     a.click();
   }
 
   document.getElementById("btn-full").onclick = toggleFullscreen;
-  document.getElementById("stage").ondblclick = toggleFullscreen;
+  canvas.ondblclick = toggleFullscreen;
   btnAuto.onclick = toggleAuto;
-  document.getElementById("btn-rot-l").onclick = () => { manualDeg = (manualDeg - 90) % 360; applyTransform(); };
-  document.getElementById("btn-rot-r").onclick = () => { manualDeg = (manualDeg + 90) % 360; applyTransform(); };
+  document.getElementById("btn-rot-l").onclick = () => { manualDeg = (manualDeg - 90) % 360; updateUI(); };
+  document.getElementById("btn-rot-r").onclick = () => { manualDeg = (manualDeg + 90) % 360; updateUI(); };
   btnMirror.onclick = toggleMirror;
-  document.getElementById("btn-zoom-in").onclick = () => { zoom = Math.min(4.0, zoom + 0.25); applyTransform(); };
-  document.getElementById("btn-zoom-out").onclick = () => { zoom = Math.max(0.5, zoom - 0.25); applyTransform(); };
-  btnZoomReset.onclick = () => { zoom = 1.0; applyTransform(); };
+  document.getElementById("btn-zoom-in").onclick = () => { zoom = Math.min(4.0, zoom + 0.25); updateUI(); };
+  document.getElementById("btn-zoom-out").onclick = () => { zoom = Math.max(0.5, zoom - 0.25); updateUI(); };
+  btnZoomReset.onclick = () => { zoom = 1.0; updateUI(); };
   document.getElementById("btn-snap").onclick = takeSnapshot;
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "f" || e.key === "F") toggleFullscreen();
     else if (e.key === "a" || e.key === "A") toggleAuto();
     else if (e.key === "m" || e.key === "M") toggleMirror();
-    else if (e.key === "q" || e.key === "Q") { manualDeg = (manualDeg - 90) % 360; applyTransform(); }
-    else if (e.key === "e" || e.key === "E") { manualDeg = (manualDeg + 90) % 360; applyTransform(); }
-    else if (e.key === "+" || e.key === "=") { zoom = Math.min(4.0, zoom + 0.25); applyTransform(); }
-    else if (e.key === "-") { zoom = Math.max(0.5, zoom - 0.25); applyTransform(); }
-    else if (e.key === "0") { zoom = 1.0; applyTransform(); }
+    else if (e.key === "q" || e.key === "Q") { manualDeg = (manualDeg - 90) % 360; updateUI(); }
+    else if (e.key === "e" || e.key === "E") { manualDeg = (manualDeg + 90) % 360; updateUI(); }
+    else if (e.key === "+" || e.key === "=") { zoom = Math.min(4.0, zoom + 0.25); updateUI(); }
+    else if (e.key === "-") { zoom = Math.max(0.5, zoom - 0.25); updateUI(); }
+    else if (e.key === "0") { zoom = 1.0; updateUI(); }
     else if (e.key === "s" || e.key === "S") takeSnapshot();
   });
 
@@ -391,19 +462,68 @@ HTML_PAGE = """<!DOCTYPE html>
   window.addEventListener("keydown", resetIdle);
   resetIdle();
 
-  // Telemetry polling via SSE
-  const es = new EventSource("/telemetry");
-  es.onmessage = (ev) => {
-    const d = JSON.parse(ev.data);
-    dot.classList.toggle("ok", d.connected);
-    if (d.connected) {
-      statusText.textContent = `接続中 | ${d.fps.toFixed(1)} fps | 傾き ${d.roll_deg.toFixed(0)}° (x:${d.accel[0]} y:${d.accel[1]} z:${d.accel[2]})`;
-      sensorDeg = -d.roll_deg;
-      if (autoRotate) applyTransform();
-    } else {
-      statusText.textContent = "カメラ待機中 (耳かきWi-Fiを確認してください)";
-    }
-  };
+  // Ultra-low-latency WebSocket loop (strict latest-frame ACK pacing)
+  const ackBuf = new Uint8Array([1]);
+  let ws = null;
+
+  function connectWS() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+
+    ws.onopen = () => {
+      statusText.textContent = "カメラ待機中...";
+      ws.send(ackBuf);
+    };
+
+    ws.onmessage = async (ev) => {
+      const t0 = performance.now();
+      const buf = ev.data;
+      if (buf.byteLength < 16) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(ackBuf);
+        return;
+      }
+      const view = new DataView(buf);
+      const rollDeg = view.getFloat32(0, true);
+      const fps = view.getFloat32(4, true);
+      const ax = view.getInt16(8, true);
+      const ay = view.getInt16(10, true);
+      const az = view.getInt16(12, true);
+      const flags = view.getUint16(14, true);
+      const connected = (flags & 1) !== 0;
+
+      dot.classList.toggle("ok", connected);
+      sensorDeg = -rollDeg;
+
+      if (connected && buf.byteLength > 16) {
+        const blob = new Blob([new Uint8Array(buf, 16)], { type: "image/jpeg" });
+        try {
+          const bmp = await createImageBitmap(blob);
+          renderBitmap(bmp);
+          if (lastBitmap) lastBitmap.close();
+          lastBitmap = bmp;
+          const dt = performance.now() - t0;
+          statusText.textContent = `WS低遅延 | ${fps.toFixed(1)} fps | decode ${dt.toFixed(1)}ms | 傾き ${rollDeg.toFixed(0)}° (${ax},${ay},${az})`;
+        } catch (_) {
+          // Ignore malformed frame
+        }
+      } else {
+        statusText.textContent = "カメラ待機中 (耳かきWi-Fiを確認してください)";
+      }
+
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(ackBuf);
+      }
+    };
+
+    ws.onclose = () => {
+      dot.classList.remove("ok");
+      statusText.textContent = "再接続中...";
+      setTimeout(connectWS, 1000);
+    };
+  }
+
+  connectWS();
 </script>
 </body>
 </html>
@@ -412,10 +532,76 @@ HTML_PAGE = """<!DOCTYPE html>
 
 def make_handler(state: CameraState):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, format: str, *args) -> None:
             pass
 
+        def setup(self) -> None:
+            super().setup()
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
+        def handle_websocket(self) -> None:
+            key = self.headers.get("Sec-WebSocket-Key")
+            if not key:
+                self.send_error(HTTPStatus.BAD_REQUEST)
+                return
+
+            accept = base64.b64encode(
+                hashlib.sha1((key.strip() + WS_MAGIC).encode("ascii")).digest()
+            ).decode("ascii")
+
+            response = (
+                "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            )
+            self.connection.sendall(response.encode("ascii"))
+            self.connection.settimeout(5.0)
+
+            last_seq = -1
+            try:
+                while True:
+                    # Wait for client ACK before sending the newest frame (zero queue buildup)
+                    msg = ws_recv_frame(self.connection)
+                    if msg is None:
+                        return
+                    opcode, _ = msg
+                    if opcode == 0x8:  # Close
+                        return
+                    if opcode == 0x9:  # Ping -> Pong
+                        self.connection.sendall(b"\x8a\x00")
+                        continue
+
+                    with state.cond:
+                        state.cond.wait_for(
+                            lambda: state.frame_seq != last_seq,
+                            timeout=0.5,
+                        )
+                        seq = state.frame_seq
+                        connected = state.connected
+                        jpeg = state.latest_jpeg if (connected and seq != last_seq) else b""
+                        roll_deg = state.roll_deg
+                        fps = state.fps
+                        ax, ay, az = state.accel
+                        last_seq = seq
+
+                    flags = 1 if connected else 0
+                    hdr = struct.pack(WS_FRAME_HDR_FMT, roll_deg, fps, ax, ay, az, flags)
+                    ws_send_binary(self.connection, hdr + jpeg)
+            except (BrokenPipeError, ConnectionResetError, socket.timeout, OSError):
+                return
+
         def do_GET(self) -> None:
+            if self.path == "/ws" and self.headers.get("Upgrade", "").lower() == "websocket":
+                self.handle_websocket()
+                self.close_connection = True
+                return
+
             if self.path == "/" or self.path.startswith("/?"):
                 body = HTML_PAGE.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
@@ -484,7 +670,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="AIR-Look / AIR-ES Wi-Fi Ear Camera Viewer")
     parser.add_argument("--camera-ip", default="192.168.0.10", help="Camera IP (default: 192.168.0.10)")
     parser.add_argument("--camera-port", type=int, default=8032, help="Camera UDP port (default: 8032)")
-    parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: 127.0.0.1)")
+    parser.add_argument("--host", default="0.0.0.0", help="HTTP bind address (default: 0.0.0.0)")
     parser.add_argument("--http-port", type=int, default=8080, help="HTTP port (default: 8080)")
     args = parser.parse_args()
 
@@ -493,9 +679,14 @@ def main() -> None:
     receiver.start()
 
     server = ThreadingHTTPServer((args.host, args.http_port), make_handler(state))
+    lan_ip = detect_lan_ip()
     print(f"Camera target : udp://{args.camera_ip}:{args.camera_port}")
-    print(f"Viewer URL    : http://{args.host}:{args.http_port}/")
-    print(f"MJPEG Stream  : http://{args.host}:{args.http_port}/stream.mjpg")
+    print(f"Local URL     : http://127.0.0.1:{args.http_port}/")
+    if lan_ip and args.host in ("0.0.0.0", "::"):
+        print(f"LAN URL       : http://{lan_ip}:{args.http_port}/")
+        print(f"MJPEG (VLC)   : http://{lan_ip}:{args.http_port}/stream.mjpg")
+    else:
+        print(f"MJPEG (VLC)   : http://{args.host}:{args.http_port}/stream.mjpg")
     print("Press Ctrl+C to stop.")
     try:
         server.serve_forever()

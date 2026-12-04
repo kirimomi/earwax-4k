@@ -9,12 +9,14 @@ Python 3 の標準ライブラリのみで動作するため、追加パッケ�
 ## 特徴
 
 - **外部依存ゼロ（Python 3 標準ライブラリのみ）**: macOS / Windows / Linux でそのまま動作します。
+- **超低遅延 WebSocket + Canvas 配信**: 従来の `<img>` MJPEG バッファ滞留を排し、クライアント描画完了 ACK ごとに常に最新フレーム 1 枚だけを送る方式で遅延蓄積をゼロに抑えます（映像と加速度センサーの傾きも同一パケットで同期）。
+- **macOS ネイティブ直接描画版も同梱** ([native/macos/MimikakiNative.swift](native/macos/MimikakiNative.swift)): HTTP / ブラウザを一切通さず、UDP 受信 → CoreGraphics デコード → `CALayer` 直接描画で理論上の最小遅延を実現します。
 - **テレビ出力向けの全画面 Web ビューア**: 黒背景・UI 自動非表示（3秒操作なしでフェードアウト）で、テレビ画面に大きく映して使えます。
 - **耳かき向け表示コントロール**:
   - 加速度センサー値を使った **自動回転** ON/OFF
   - **±90° 手動回転** / **鏡像（左右反転）** / **ズーム（0.5x〜4.0x）**
   - **静止画（PNG）保存**
-- **標準 MJPEG ストリーム出力**: `/stream.mjpg` をそのまま VLC や OBS などで開くこともできます。
+- **家 LAN 公開（デフォルト `0.0.0.0:8080`）＆ 標準 MJPEG ストリーム出力**: `/stream.mjpg` をそのまま Apple TV の VLC や OBS などで開くこともできます。
 - **自動再接続 / キープアライブ**: カメラの電源入れ直しや接続断があっても自動で復帰します。
 
 ---
@@ -44,6 +46,15 @@ python mimikaki_viewer.py
 
 3. ブラウザで http://127.0.0.1:8080/ を開きます。
    - VLC や OBS で直接ストリームを開く場合は http://127.0.0.1:8080/stream.mjpg を指定します。
+
+### macOS ネイティブ直接描画版（最小遅延）
+
+ブラウザを経由せず直接ウィンドウ描画したい場合（macOS）：
+
+```bash
+swiftc -O native/macos/MimikakiNative.swift -o mimikaki-native -framework AppKit -framework QuartzCore -framework ImageIO
+./mimikaki-native
+```
 
 ### コマンドラインオプション
 
