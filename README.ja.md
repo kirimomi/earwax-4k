@@ -4,6 +4,8 @@
 
 Wi-Fi カメラ付き耳かき（iOS アプリ **AIR-Look** 対応・AIR-ES / Wifiview 系）の映像を、**Apple TV (tvOS)** の大画面や **macOS / Windows / Linux** で超低遅延表示するためのプロジェクトです。
 
+![Earwax 4K on Apple TV](docs/screenshot-tvos.png)
+
 ---
 
 ## 収録コンポーネント

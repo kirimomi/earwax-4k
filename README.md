@@ -6,6 +6,8 @@ Put your budget Wi-Fi ear camera (otoscope) on a giant 4K TV — natively on **A
 
 Built for **AIR-Look / AIR-ES / Wifiview** family wireless ear cameras (`192.168.0.10`, UDP `8032`) with zero vendor bloatware, ads, or tracking.
 
+![Earwax 4K on Apple TV](docs/screenshot-tvos.png)
+
 ---
 
 ## What's Inside

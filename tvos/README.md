@@ -2,6 +2,8 @@
 
 A native Apple TV app that receives the `UDP 8032` stream (AIR-Look / AIR-ES protocol) directly from your Wi-Fi ear camera and renders it full-screen in 4K with minimal latency.
 
+![Earwax 4K on Apple TV](../docs/screenshot-tvos.png)
+
 ## Files
 
 - `MimikakiTV/MimikakiTVApp.swift` — SwiftUI app entry point
