@@ -64,6 +64,7 @@ final class CameraViewModel: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self else { return }
                     self.isConnected = connected
+                    UIApplication.shared.isIdleTimerDisabled = connected
                     if !connected {
                         self.layerView?.render(image: nil, degrees: self.manualDeg, mirror: self.mirror, zoom: self.zoom)
                         self.statusText = "待機中 (\(self.cameraIP):8032)"
@@ -78,6 +79,7 @@ final class CameraViewModel: ObservableObject {
     func stop() {
         receiver?.stop()
         receiver = nil
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     func rotateLeft() {
