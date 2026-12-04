@@ -13,3 +13,10 @@ Thumbs.db
 # Built native binaries
 mimikaki-native
 
+# Xcode user-specific files
+*.xcuserstate
+xcuserdata/
+project.xcworkspace/
+DerivedData/
+
+

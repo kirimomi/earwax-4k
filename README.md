@@ -77,6 +77,13 @@ swiftc -O native/macos/MimikakiNative.swift -o mimikaki-native -framework AppKit
 
 ---
 
+## Tested Hardware
+
+- **Wi-Fi Ear Camera (AIR-Look / UDP 8032)**: [Amazon.co.jp (ASIN: B0HC1KHD98)](https://www.amazon.co.jp/dp/B0HC1KHD98)
+- **Apple TV**: Apple TV 4K (2nd generation, tvOS 27.2)
+
+---
+
 ## Protocol Notes (AIR-Look / AIR-ES Family)
 
 - **Camera AP / Port**: `192.168.0.10`, UDP `8032` (client typically gets `192.168.0.100` via DHCP)

@@ -68,6 +68,13 @@ swiftc -O native/macos/MimikakiNative.swift -o mimikaki-native -framework AppKit
 
 ---
 
+## 動作確認済み機材
+
+- **カメラ付き Wi-Fi 耳かき（AIR-Look / UDP 8032 対応）**: [Amazon.co.jp (ASIN: B0HC1KHD98)](https://www.amazon.co.jp/dp/B0HC1KHD98)
+- **Apple TV**: Apple TV 4K（第 2 世代 / tvOS 27.2）
+
+---
+
 ## プロトコルメモ（実機解析）
 
 - **カメラ IP / ポート**: `192.168.0.10` / UDP `8032`（PC 側には DHCP で `192.168.0.100` 等が割り当てられる）
